@@ -1,0 +1,64 @@
+name: Android TV APK
+on:
+  workflow_dispatch:
+env:
+  NDK_VERSION: 27.2.12479018
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Aplicar el puerto Android TV
+        run: |
+          ls pbox-android-tv-overlay*.zip
+          unzip -o pbox-android-tv-overlay*.zip
+          rm -f pbox-android-tv-overlay*.zip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Android SDK y NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;${NDK_VERSION}" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - name: SDL3
+        run: |
+          tag=$(git ls-remote --tags --refs https://github.com/libsdl-org/SDL.git 'refs/tags/release-3.2.*' | sed 's|.*refs/tags/||' | sort -V | tail -n1)
+          echo "SDL3: $tag"
+          git clone --depth 1 --branch "$tag" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL"
+          echo "SDL_DIR=$RUNNER_TEMP/SDL" >> "$GITHUB_ENV"
+      - name: Cache de FFmpeg
+        id: ffcache
+        uses: actions/cache@v4
+        with:
+          path: build/ffmpeg-arm64/ffmpeg
+          key: ffmpeg-android-arm64-ndk${{ env.NDK_VERSION }}-${{ hashFiles('tools/build-ffmpeg.sh') }}
+      - name: FFmpeg para Android
+        if: steps.ffcache.outputs.cache-hit != 'true'
+        run: ANDROID_ABI=arm64-v8a ANDROID_API=26 tools/build-ffmpeg.sh android "$GITHUB_WORKSPACE/build/ffmpeg-arm64"
+      - name: Preparar fuentes Java de SDL y assets
+        run: |
+          mkdir -p android/app/src/main/java/org/libsdl
+          cp -r "$SDL_DIR/android-project/app/src/main/java/org/libsdl/app" android/app/src/main/java/org/libsdl/
+          mkdir -p android/app/src/main/assets
+          rsync -a --exclude legacy assets/ android/app/src/main/assets/
+          (cd android/app/src/main/assets && find . -type f | sed 's|^\./||' | LC_ALL=C sort > "$RUNNER_TEMP/assets.list" && mv "$RUNNER_TEMP/assets.list" assets.list)
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Compilar el APK
+        run: |
+          gradle -p android assembleRelease --stacktrace \
+            -PsdlDir="$SDL_DIR" \
+            -PffmpegDir="$GITHUB_WORKSPACE/build/ffmpeg-arm64/ffmpeg" \
+            -PndkVersion="$NDK_VERSION"
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/*.apk dist/PBOX-AndroidTV-arm64.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PBOX-AndroidTV-arm64
+          path: dist/PBOX-AndroidTV-arm64.apk
+          if-no-files-found: error
