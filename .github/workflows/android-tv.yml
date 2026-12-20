@@ -54,12 +54,17 @@ jobs:
           gradle-version: "8.7"
       - name: Compilar el APK
         run: |
+          set -o pipefail
           gradle -p android assembleRelease --stacktrace \
             -PsdlDir="$SDL_DIR" \
             -PffmpegDir="$GITHUB_WORKSPACE/build/ffmpeg-android" \
-            -PndkVersion="$NDK_VERSION"
+            -PndkVersion="$NDK_VERSION" 2>&1 | tee "$RUNNER_TEMP/gradle.log"
           mkdir -p dist
           cp android/app/build/outputs/apk/release/*.apk dist/PBOX-AndroidTV.apk
+      - name: Resumen de errores
+        if: failure()
+        run: |
+          grep -nE "error:|FAILED:|undefined reference|fatal error|ld.lld" "$RUNNER_TEMP/gradle.log" | cut -c1-300 | head -40 | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: PBOX-AndroidTV
