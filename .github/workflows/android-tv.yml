@@ -65,6 +65,15 @@ jobs:
         if: failure()
         run: |
           grep -nE "error:|FAILED:|undefined reference|fatal error|ld.lld" "$RUNNER_TEMP/gradle.log" | cut -c1-300 | head -40 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Todos los errores de 32 bits
+        if: failure()
+        run: |
+          export PATH="$ANDROID_HOME/cmake/3.22.1/bin:$PATH"
+          cmake -S . -B build/diag32 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=armeabi-v7a -DANDROID_PLATFORM=android-26 -DANDROID_ARM_NEON=ON -DANDROID_STL=c++_shared \
+            -DXCLOUD_DESKTOP_APP=ON -DXC_SDL_DIR="$SDL_DIR" -DXC_FFMPEG_ROOT="$GITHUB_WORKSPACE/build/ffmpeg-android" >/dev/null
+          ninja -C build/diag32 -k 0 2>&1 | grep -E "error:|FAILED:|undefined reference" | sort -u | cut -c1-300 | head -60 | tee -a "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         with:
           name: PBOX-AndroidTV
