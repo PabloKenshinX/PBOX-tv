@@ -1,0 +1,86 @@
+name: Android TV APK
+on:
+  workflow_dispatch:
+env:
+  NDK_VERSION: 27.2.12479018
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar NASM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm
+      - name: Aplicar el puerto Android TV
+        run: |
+          ls pbox-android-tv-overlay*.zip
+          unzip -o pbox-android-tv-overlay*.zip
+          rm -f pbox-android-tv-overlay*.zip
+          printf "\nandroid.useAndroidX=true\nandroid.enableJetifier=true\n" >> android/gradle.properties
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Android SDK y NDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0" "ndk;${NDK_VERSION}" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - name: SDL3
+        run: |
+          tag=$(git ls-remote --tags --refs https://github.com/libsdl-org/SDL.git 'refs/tags/release-3.2.*' | sed 's|.*refs/tags/||' | sort -V | tail -n1)
+          echo "SDL3: $tag"
+          git clone --depth 1 --branch "$tag" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL"
+          echo "SDL_DIR=$RUNNER_TEMP/SDL" >> "$GITHUB_ENV"
+      - name: Cache de FFmpeg
+        id: ffcache
+        uses: actions/cache@v4
+        with:
+          path: build/ffmpeg-android
+          key: ffmpeg-android-2abi-ndk${{ env.NDK_VERSION }}-${{ hashFiles('tools/build-ffmpeg.sh') }}
+      - name: FFmpeg para Android (arm64 y armv7)
+        if: steps.ffcache.outputs.cache-hit != 'true'
+        run: |
+          for abi in arm64-v8a armeabi-v7a; do
+            ANDROID_ABI=$abi ANDROID_API=26 tools/build-ffmpeg.sh android "$GITHUB_WORKSPACE/build/ffmpeg-android/$abi"
+          done
+      - name: Preparar fuentes Java de SDL y assets
+        run: |
+          mkdir -p android/app/src/main/java/org/libsdl
+          cp -r "$SDL_DIR/android-project/app/src/main/java/org/libsdl/app" android/app/src/main/java/org/libsdl/
+          mkdir -p android/app/src/main/assets
+          rsync -a --exclude legacy assets/ android/app/src/main/assets/
+          (cd android/app/src/main/assets && find . -type f | sed 's|^\./||' | LC_ALL=C sort > "$RUNNER_TEMP/assets.list" && mv "$RUNNER_TEMP/assets.list" assets.list)
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Compilar el APK
+        run: |
+          set -o pipefail
+          gradle -p android assembleRelease --stacktrace \
+            -PsdlDir="$SDL_DIR" \
+            -PffmpegDir="$GITHUB_WORKSPACE/build/ffmpeg-android" \
+            -PndkVersion="$NDK_VERSION" 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/*.apk dist/PBOX-AndroidTV.apk
+      - name: Resumen de errores
+        if: failure()
+        run: |
+          grep -nE "error:|FAILED:|undefined reference|fatal error|ld.lld" "$RUNNER_TEMP/gradle.log" | cut -c1-300 | head -40 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Todos los errores de 32 bits
+        if: failure()
+        run: |
+          export PATH="$ANDROID_HOME/cmake/3.22.1/bin:$PATH"
+          cmake -S . -B build/diag32 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=armeabi-v7a -DANDROID_PLATFORM=android-26 -DANDROID_ARM_NEON=ON -DANDROID_STL=c++_shared \
+            -DXCLOUD_DESKTOP_APP=ON -DXC_SDL_DIR="$SDL_DIR" -DXC_FFMPEG_ROOT="$GITHUB_WORKSPACE/build/ffmpeg-android" >/dev/null
+          ninja -C build/diag32 -k 0 2>&1 | grep -E "error:|FAILED:|undefined reference" | sort -u | cut -c1-300 | head -60 | tee -a "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PBOX-AndroidTV
+          path: dist/PBOX-AndroidTV.apk
+          if-no-files-found: error
