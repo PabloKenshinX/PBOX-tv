@@ -9,15 +9,19 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-      - name: Instalar NASM
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y nasm
       - name: Aplicar el puerto Android TV
         run: |
           ls pbox-android-tv-overlay*.zip
-          unzip -o pbox-android-tv-overlay*.zip
+          unzip -o -q pbox-android-tv-overlay*.zip
+          # si el zip se re-empaquetó con una carpeta raíz, subir su contenido a la raíz del repo
+          if [ -d pbox-android-tv-overlay-main ]; then
+            cp -a pbox-android-tv-overlay-main/. .
+            rm -rf pbox-android-tv-overlay-main
+          fi
           rm -f pbox-android-tv-overlay*.zip
+          test -f src/platform/android/platform_android.cpp || { echo "::error::El zip no se aplicó (falta src/platform/android/platform_android.cpp)"; exit 1; }
+          grep -q "XC_FFMPEG_ROOT" android/app/build.gradle.kts || { echo "::error::android/app/build.gradle.kts no es el del puerto"; exit 1; }
+          echo "Puerto aplicado correctamente"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
